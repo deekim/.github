@@ -1,0 +1,30 @@
+name: Chore
+description: Tooling, refactor, docs, CI, dependency or infra plumbing
+title: "chore(<area>): "
+labels: [chore]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why now
+      description: What breaks, slows down, or stays risky if this waits?
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      value: |
+        - [ ]
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      options:
+        - S (under 1 session, under 300 lines)
+        - M (about 1 session, under 800 lines)
+        - L (split into smaller issues before starting)
+    validations:
+      required: true
