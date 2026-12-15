@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  validate:
+    name: Validate review engine and templates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+
+      - name: Syntax-check review scripts
+        run: node --check review/*.mjs
+
+      - name: Run review engine unit tests
+        run: node --test review/lib.test.mjs
+
+      - name: Validate JSON schema
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const raw = fs.readFileSync('review/review-schema.json', 'utf8');
+            JSON.parse(raw);
+            if (raw.includes(\"'\")) throw new Error('Single quote found in review-schema.json');
+            console.log('schema valid');
+          "
+
+      - name: Validate workflow and template YAML
+        run: |
+          ruby --disable-gems -ryaml -e '
+            Dir.glob(".github/**/*.yml").sort.each do |file|
+              YAML.load_file(file)
+              puts "valid: #{file}"
+            end
+          '

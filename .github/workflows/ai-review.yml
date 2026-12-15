@@ -75,40 +75,122 @@ on:
       OPENROUTER_API_KEY:
         required: false
 
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  review-gemini:
-    name: Adversarial review (Gemini)
+  review:
+    name: Adversarial review (${{ github.event.label.name }})
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.label.name == 'gemini'
+      contains(fromJSON('["gemini","claude","claude-review","codex","deepseek","qwen","openrouter"]'), github.event.label.name)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
+      id-token: write
     steps:
-      - name: Check for Gemini API key
-        id: gate
+      - name: Route provider and check credentials
+        id: route
         env:
-          KEY: ${{ secrets.GEMINI_API_KEY }}
+          TRIGGER_LABEL: ${{ github.event.label.name }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_MODEL: ${{ inputs.gemini_model }}
+          CLAUDE_MODEL: ${{ inputs.claude_model }}
+          CODEX_MODEL: ${{ inputs.codex_model }}
+          DEEPSEEK_MODEL: ${{ inputs.deepseek_model }}
+          QWEN_MODEL: ${{ inputs.qwen_model }}
+          OPENROUTER_MODEL: ${{ inputs.openrouter_model }}
         run: |
-          if [ -n "$KEY" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::GEMINI_API_KEY not set; skipping Gemini review"
-          fi
+          OK=true
+          PROVIDER=""
+          CLAUDE_AUTH="none"
+          MODEL=""
+          MODEL_LABEL=""
+
+          case "$TRIGGER_LABEL" in
+            gemini)
+              PROVIDER="gemini"
+              MODEL="$GEMINI_MODEL"
+              MODEL_LABEL="${GEMINI_MODEL:-gemini (default)}"
+              if [ -z "$GEMINI_API_KEY" ]; then
+                OK=false
+                echo "::notice::GEMINI_API_KEY not set; skipping Gemini review"
+                echo "Skipped Gemini review: \`GEMINI_API_KEY\` secret is not configured." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            claude|claude-review)
+              PROVIDER="claude"
+              MODEL="$CLAUDE_MODEL"
+              MODEL_LABEL="${CLAUDE_MODEL:-claude (default)}"
+              if [ -n "$ANTHROPIC_API_KEY" ]; then
+                CLAUDE_AUTH="api_key"
+              elif [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+                CLAUDE_AUTH="oauth"
+              else
+                OK=false
+                echo "::notice::Neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set; skipping Claude review"
+                echo "Skipped Claude review: neither \`ANTHROPIC_API_KEY\` nor \`CLAUDE_CODE_OAUTH_TOKEN\` is configured." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            codex)
+              PROVIDER="codex"
+              MODEL="$CODEX_MODEL"
+              MODEL_LABEL="${CODEX_MODEL:-codex (default)}"
+              if [ -z "$OPENAI_API_KEY" ]; then
+                OK=false
+                echo "::notice::OPENAI_API_KEY not set; skipping Codex review"
+                echo "Skipped Codex review: \`OPENAI_API_KEY\` secret is not configured." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            deepseek|qwen|openrouter)
+              PROVIDER="openrouter"
+              if [ "$TRIGGER_LABEL" = "deepseek" ]; then
+                MODEL="${DEEPSEEK_MODEL:-deepseek/deepseek-r1}"
+              elif [ "$TRIGGER_LABEL" = "qwen" ]; then
+                MODEL="${QWEN_MODEL:-qwen/qwen3-coder}"
+              else
+                MODEL="${OPENROUTER_MODEL:-deepseek/deepseek-r1}"
+              fi
+              MODEL_LABEL="$MODEL"
+              if [ -z "$OPENROUTER_API_KEY" ]; then
+                OK=false
+                echo "::notice::OPENROUTER_API_KEY not set; skipping OpenRouter review"
+                echo "Skipped OpenRouter review: \`OPENROUTER_API_KEY\` secret is not configured." >> "$GITHUB_STEP_SUMMARY"
+              fi
+              ;;
+            *)
+              OK=false
+              ;;
+          esac
+
+          {
+            echo "ok=$OK"
+            echo "provider=$PROVIDER"
+            echo "claude_auth=$CLAUDE_AUTH"
+            echo "model=$MODEL"
+            echo "model_label=$MODEL_LABEL"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR branch
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
+        if: steps.route.outputs.ok == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Checkout review engine
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
+        if: steps.route.outputs.ok == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: deekim/.github
           ref: ${{ inputs.engine_ref }}
@@ -116,9 +198,15 @@ jobs:
           path: .ai-review-engine
           persist-credentials: false
 
+      - name: Setup Node.js
+        if: steps.route.outputs.ok == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+
       - name: Prepare review context
         id: prep
-        if: steps.gate.outputs.ok == 'true'
+        if: steps.route.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -127,8 +215,8 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TRIGGER_LABEL: ${{ github.event.label.name }}
-          PROVIDER: gemini
-          MODEL_LABEL: ${{ inputs.gemini_model || 'gemini (default)' }}
+          PROVIDER: ${{ steps.route.outputs.provider }}
+          MODEL_LABEL: ${{ steps.route.outputs.model_label }}
           PROMPT_PATH: ${{ inputs.prompt_path }}
           CONFIG_PATH: ${{ inputs.config_path }}
           MAX_FILES: ${{ inputs.max_files }}
@@ -140,14 +228,17 @@ jobs:
 
       - name: Run Gemini adversarial review
         id: gemini
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: google-github-actions/run-gemini-cli@v0
+        if: >-
+          steps.route.outputs.ok == 'true' &&
+          steps.prep.outputs.skip_mechanical != 'true' &&
+          steps.route.outputs.provider == 'gemini'
+        uses: google-github-actions/run-gemini-cli@f77273f4c914e4bf38440cf36a0369cb64a37489 # v0
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_CLI_TRUST_WORKSPACE: 'true'
         with:
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
-          gemini_model: ${{ inputs.gemini_model }}
+          gemini_model: ${{ steps.route.outputs.model }}
           settings: '{"general":{"defaultApprovalMode":"plan"},"tools":{"exclude":["write_file","replace","run_shell_command"]}}'
           prompt: |
             Read .ai-review-context/prompt.md, .ai-review-context/pr-review.diff, and AGENTS.md (if present) in the workspace.
@@ -155,94 +246,14 @@ jobs:
             Inspect any relevant callers, tests, or migrations in the checked-out repository.
             Output ONLY valid JSON matching .ai-review-engine/review/review-schema.json. Do not wrap in prose.
 
-      - name: Save review output
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        env:
-          REVIEW_OUTPUT: ${{ steps.gemini.outputs.summary }}
-        run: |
-          printf '%s' "$REVIEW_OUTPUT" > .ai-review-context/output.txt
-
-      - name: Upload review artifact
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ai-review-${{ github.event.label.name }}
-          retention-days: 1
-          path: |
-            .ai-review-context/output.txt
-            .ai-review-context/pr.diff
-            .ai-review-context/meta.json
-
-  review-claude:
-    name: Adversarial review (Claude)
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.label.name == 'claude' || github.event.label.name == 'claude-review')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-      id-token: write
-    steps:
-      - name: Check for Claude credentials
-        id: gate
-        env:
-          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-        run: |
-          if [ -n "$API_KEY" ]; then
-            echo "auth=api_key" >> "$GITHUB_OUTPUT"
-          elif [ -n "$OAUTH_TOKEN" ]; then
-            echo "auth=oauth" >> "$GITHUB_OUTPUT"
-          else
-            echo "auth=none" >> "$GITHUB_OUTPUT"
-            echo "::notice::Neither ANTHROPIC_API_KEY nor CLAUDE_CODE_OAUTH_TOKEN is set; skipping Claude review"
-          fi
-
-      - name: Checkout PR branch
-        if: steps.gate.outputs.auth != 'none'
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Checkout review engine
-        if: steps.gate.outputs.auth != 'none'
-        uses: actions/checkout@v7
-        with:
-          repository: deekim/.github
-          ref: ${{ inputs.engine_ref }}
-          sparse-checkout: review
-          path: .ai-review-engine
-          persist-credentials: false
-
-      - name: Prepare review context
-        id: prep
-        if: steps.gate.outputs.auth != 'none'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TRIGGER_LABEL: ${{ github.event.label.name }}
-          PROVIDER: claude
-          MODEL_LABEL: ${{ inputs.claude_model || 'claude (default)' }}
-          PROMPT_PATH: ${{ inputs.prompt_path }}
-          CONFIG_PATH: ${{ inputs.config_path }}
-          MAX_FILES: ${{ inputs.max_files }}
-          MAX_CHANGED_LINES: ${{ inputs.max_changed_lines }}
-        run: |
-          mkdir -p .ai-review-context
-          gh pr diff "$PR_NUMBER" > .ai-review-context/pr.diff
-          node .ai-review-engine/review/prepare-context.mjs
-
       - name: Run Claude adversarial review (API key)
         id: claude_api
-        if: steps.gate.outputs.auth == 'api_key' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: anthropics/claude-code-action@v1
+        if: >-
+          steps.route.outputs.ok == 'true' &&
+          steps.prep.outputs.skip_mechanical != 'true' &&
+          steps.route.outputs.provider == 'claude' &&
+          steps.route.outputs.claude_auth == 'api_key'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           prompt: |
@@ -252,13 +263,17 @@ jobs:
             Return structured output conforming strictly to the provided JSON schema.
           claude_args: >-
             --allowedTools "Read,Glob,Grep"
-            ${{ inputs.claude_model && format('--model "{0}"', inputs.claude_model) || '' }}
+            ${{ steps.route.outputs.model && format('--model "{0}"', steps.route.outputs.model) || '' }}
             --json-schema '${{ steps.prep.outputs.schema_compact }}'
 
       - name: Run Claude adversarial review (OAuth token)
         id: claude_oauth
-        if: steps.gate.outputs.auth == 'oauth' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: anthropics/claude-code-action@v1
+        if: >-
+          steps.route.outputs.ok == 'true' &&
+          steps.prep.outputs.skip_mechanical != 'true' &&
+          steps.route.outputs.provider == 'claude' &&
+          steps.route.outputs.claude_auth == 'oauth'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
@@ -268,215 +283,55 @@ jobs:
             Return structured output conforming strictly to the provided JSON schema.
           claude_args: >-
             --allowedTools "Read,Glob,Grep"
-            ${{ inputs.claude_model && format('--model "{0}"', inputs.claude_model) || '' }}
+            ${{ steps.route.outputs.model && format('--model "{0}"', steps.route.outputs.model) || '' }}
             --json-schema '${{ steps.prep.outputs.schema_compact }}'
-
-      - name: Save review output
-        if: steps.gate.outputs.auth != 'none' && steps.prep.outputs.skip_mechanical != 'true'
-        env:
-          OUT_API: ${{ steps.claude_api.outputs.structured_output }}
-          OUT_OAUTH: ${{ steps.claude_oauth.outputs.structured_output }}
-        run: |
-          printf '%s' "${OUT_API:-$OUT_OAUTH}" > .ai-review-context/output.txt
-
-      - name: Upload review artifact
-        if: steps.gate.outputs.auth != 'none' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ai-review-${{ github.event.label.name }}
-          retention-days: 1
-          path: |
-            .ai-review-context/output.txt
-            .ai-review-context/pr.diff
-            .ai-review-context/meta.json
-
-  review-codex:
-    name: Adversarial review (Codex)
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.label.name == 'codex'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Check for OpenAI API key
-        id: gate
-        env:
-          KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: |
-          if [ -n "$KEY" ]; then
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::OPENAI_API_KEY not set; skipping Codex review"
-          fi
-
-      - name: Checkout PR branch
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Checkout review engine
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: deekim/.github
-          ref: ${{ inputs.engine_ref }}
-          sparse-checkout: review
-          path: .ai-review-engine
-          persist-credentials: false
-
-      - name: Prepare review context
-        id: prep
-        if: steps.gate.outputs.ok == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TRIGGER_LABEL: ${{ github.event.label.name }}
-          PROVIDER: codex
-          MODEL_LABEL: ${{ inputs.codex_model || 'codex (default)' }}
-          PROMPT_PATH: ${{ inputs.prompt_path }}
-          CONFIG_PATH: ${{ inputs.config_path }}
-          MAX_FILES: ${{ inputs.max_files }}
-          MAX_CHANGED_LINES: ${{ inputs.max_changed_lines }}
-        run: |
-          mkdir -p .ai-review-context
-          gh pr diff "$PR_NUMBER" > .ai-review-context/pr.diff
-          node .ai-review-engine/review/prepare-context.mjs
 
       - name: Run Codex adversarial review
         id: codex
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: openai/codex-action@v1
+        if: >-
+          steps.route.outputs.ok == 'true' &&
+          steps.prep.outputs.skip_mechanical != 'true' &&
+          steps.route.outputs.provider == 'codex'
+        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
         with:
           openai-api-key: ${{ secrets.OPENAI_API_KEY }}
-          model: ${{ inputs.codex_model }}
+          model: ${{ steps.route.outputs.model }}
           sandbox: read-only
           safety-strategy: drop-sudo
           prompt-file: .ai-review-context/prompt.md
           output-schema-file: .ai-review-engine/review/review-schema.json
           output-file: .ai-review-context/output.txt
 
-      - name: Ensure review output file
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        env:
-          FINAL_MSG: ${{ steps.codex.outputs.final-message }}
-        run: |
-          if [ ! -s .ai-review-context/output.txt ] && [ -n "$FINAL_MSG" ]; then
-            printf '%s' "$FINAL_MSG" > .ai-review-context/output.txt
-          fi
-
-      - name: Upload review artifact
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ai-review-${{ github.event.label.name }}
-          retention-days: 1
-          path: |
-            .ai-review-context/output.txt
-            .ai-review-context/pr.diff
-            .ai-review-context/meta.json
-
-  review-openrouter:
-    name: Adversarial review (OpenRouter)
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.label.name == 'deepseek' || github.event.label.name == 'qwen' || github.event.label.name == 'openrouter')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Check for OpenRouter API key & select model
-        id: gate
-        env:
-          KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          TRIGGER_LABEL: ${{ github.event.label.name }}
-          DEEPSEEK_MODEL: ${{ inputs.deepseek_model }}
-          QWEN_MODEL: ${{ inputs.qwen_model }}
-          OPENROUTER_MODEL: ${{ inputs.openrouter_model }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::OPENROUTER_API_KEY not set; skipping OpenRouter review"
-            exit 0
-          fi
-          case "$TRIGGER_LABEL" in
-            deepseek)
-              MODEL="${DEEPSEEK_MODEL:-deepseek/deepseek-r1}"
-              ;;
-            qwen)
-              MODEL="${QWEN_MODEL:-qwen/qwen3-coder}"
-              ;;
-            *)
-              MODEL="${OPENROUTER_MODEL:-deepseek/deepseek-r1}"
-              ;;
-          esac
-          echo "ok=true" >> "$GITHUB_OUTPUT"
-          echo "model=$MODEL" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout PR branch
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Checkout review engine
-        if: steps.gate.outputs.ok == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: deekim/.github
-          ref: ${{ inputs.engine_ref }}
-          sparse-checkout: review
-          path: .ai-review-engine
-          persist-credentials: false
-
-      - name: Prepare review context
-        id: prep
-        if: steps.gate.outputs.ok == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          TRIGGER_LABEL: ${{ github.event.label.name }}
-          PROVIDER: openrouter
-          MODEL_LABEL: ${{ steps.gate.outputs.model }}
-          PROMPT_PATH: ${{ inputs.prompt_path }}
-          CONFIG_PATH: ${{ inputs.config_path }}
-          MAX_FILES: ${{ inputs.max_files }}
-          MAX_CHANGED_LINES: ${{ inputs.max_changed_lines }}
-        run: |
-          mkdir -p .ai-review-context
-          gh pr diff "$PR_NUMBER" > .ai-review-context/pr.diff
-          node .ai-review-engine/review/prepare-context.mjs
-
       - name: Run OpenRouter adversarial review
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
+        if: >-
+          steps.route.outputs.ok == 'true' &&
+          steps.prep.outputs.skip_mechanical != 'true' &&
+          steps.route.outputs.provider == 'openrouter'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          MODEL: ${{ steps.gate.outputs.model }}
+          MODEL: ${{ steps.route.outputs.model }}
         run: |
           node .ai-review-engine/review/run-openrouter.mjs \
             --context-dir .ai-review-context \
             --output .ai-review-context/output.txt \
             --model "$MODEL"
 
+      - name: Save review output
+        if: steps.route.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
+        env:
+          GEMINI_OUT: ${{ steps.gemini.outputs.summary }}
+          CLAUDE_API_OUT: ${{ steps.claude_api.outputs.structured_output }}
+          CLAUDE_OAUTH_OUT: ${{ steps.claude_oauth.outputs.structured_output }}
+          CODEX_OUT: ${{ steps.codex.outputs.final-message }}
+        run: |
+          if [ ! -s .ai-review-context/output.txt ]; then
+            RAW_OUT="${GEMINI_OUT:-${CLAUDE_API_OUT:-${CLAUDE_OAUTH_OUT:-$CODEX_OUT}}}"
+            printf '%s' "$RAW_OUT" > .ai-review-context/output.txt
+          fi
+
       - name: Upload review artifact
-        if: steps.gate.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
-        uses: actions/upload-artifact@v7
+        if: steps.route.outputs.ok == 'true' && steps.prep.outputs.skip_mechanical != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ai-review-${{ github.event.label.name }}
           retention-days: 1
@@ -487,7 +342,7 @@ jobs:
 
   publish:
     name: Publish PR review
-    needs: [review-gemini, review-claude, review-codex, review-openrouter]
+    needs: [review]
     if: >-
       always() &&
       github.event_name == 'pull_request' &&
@@ -496,12 +351,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read
       pull-requests: write
       issues: write
     steps:
       - name: Checkout review engine
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: deekim/.github
           ref: ${{ inputs.engine_ref }}
@@ -509,9 +363,14 @@ jobs:
           path: .ai-review-engine
           persist-credentials: false
 
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "22"
+
       - name: Download review artifact
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: ai-review-${{ github.event.label.name }}
           path: .ai-review-artifact
@@ -534,7 +393,8 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           TRIGGER_LABEL: ${{ github.event.label.name }}
         run: |
-          gh pr edit "$PR_NUMBER" --remove-label "$TRIGGER_LABEL" || true
+          gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$TRIGGER_LABEL" || true

@@ -19,7 +19,12 @@ const metaOutPath = path.join(contextDir, "meta.json");
 
 let repoConfig = {};
 if (process.env.CONFIG_PATH && fs.existsSync(process.env.CONFIG_PATH)) {
-  repoConfig = JSON.parse(fs.readFileSync(process.env.CONFIG_PATH, "utf8"));
+  try {
+    repoConfig = JSON.parse(fs.readFileSync(process.env.CONFIG_PATH, "utf8"));
+  } catch (err) {
+    console.error(`Failed to parse review config at ${process.env.CONFIG_PATH}: ${err.message}`);
+    process.exit(1);
+  }
 }
 
 const promptPath =
@@ -94,6 +99,13 @@ if (hygiene.mechanicalOnly) {
   console.log(
     "::notice::Only mechanical, docs, or generated files changed; skipping AI review to avoid invented nits.",
   );
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      "Skipped AI review: only mechanical, docs, or generated files changed.\n",
+      "utf8",
+    );
+  }
 }
 
 console.log(
