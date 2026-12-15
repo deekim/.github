@@ -1,3 +1,5 @@
+# Batches named `automerge-*` squash-merge themselves once CI passes
+# (workflows/dependabot-automerge.yml). Major upgrades wait for a human.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -11,5 +13,6 @@ updates:
       include: scope
     labels: [chore]
     groups:
-      actions:
+      automerge-actions:
         patterns: ["*"]
+        update-types: [minor, patch]

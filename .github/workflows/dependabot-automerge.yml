@@ -1,0 +1,51 @@
+name: Dependabot auto-merge
+
+# Squash-merges Dependabot's `automerge-*` batches (see ../dependabot.yml) once
+# CI has passed on the commit. Major upgrades wait for a human.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: dependabot-automerge-${{ github.event.workflow_run.head_branch }}
+
+jobs:
+  merge:
+    name: Merge
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/') &&
+      contains(github.event.workflow_run.head_branch, '/automerge-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge if every check passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          ready=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$SHA&event=pull_request&per_page=100" --jq '
+            .workflow_runs
+            | any(.name == "CI" and .conclusion == "success")
+              and all(.conclusion == "success" or .conclusion == "skipped")')
+          if [ "$ready" != "true" ]; then
+            echo "Not merging yet: a check is still running or did not pass."
+            exit 0
+          fi
+          gh pr merge "$BRANCH" --repo "$GH_REPO" --squash --delete-branch --match-head-commit "$SHA"
