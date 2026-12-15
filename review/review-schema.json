@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AdversarialCodeReview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "summary", "risk_areas_checked", "findings"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["clean", "concerns", "block"],
+      "description": "Overall audit verdict: clean when no real issues exist, concerns for medium/low issues, block for blocker/high bugs or broken guardrails."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise, factual executive summary of what was audited and any major issues found. No praise or filler."
+    },
+    "risk_areas_checked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "List of high-risk areas and invariants explicitly audited in this PR."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "line",
+          "start_line",
+          "side",
+          "severity",
+          "category",
+          "title",
+          "body",
+          "suggestion"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Repo-relative file path without leading ./, a/, or b/ prefixes."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "1-based line number in the target file (end line if start_line is also provided)."
+          },
+          "start_line": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "description": "Optional 1-based start line for multi-line comments within the same diff hunk, or null."
+          },
+          "side": {
+            "type": "string",
+            "enum": ["RIGHT", "LEFT"],
+            "description": "RIGHT for added or unchanged lines in the new file; LEFT for deleted lines in the old file."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["blocker", "high", "medium", "low"],
+            "description": "Impact severity of the finding."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "race-condition",
+              "unbounded-growth",
+              "over-engineering",
+              "security-auth",
+              "data-integrity",
+              "lifecycle-cleanup",
+              "correctness",
+              "repo-guardrail"
+            ],
+            "description": "Primary defect category."
+          },
+          "title": {
+            "type": "string",
+            "description": "Short, specific title of the defect."
+          },
+          "body": {
+            "type": "string",
+            "description": "Concrete explanation of the failure mode, trigger condition, and impact."
+          },
+          "suggestion": {
+            "type": ["string", "null"],
+            "description": "Exact drop-in replacement code for the anchored line(s) when unambiguous, or null. Never provide suggestions for .github/workflows/ files."
+          }
+        }
+      }
+    }
+  }
+}
